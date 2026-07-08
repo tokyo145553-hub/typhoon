@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <title>台風マップvA1.4.1</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+</head>
+<body>
+<div id="capture-outer">
+  <div id="capture-area">
+    <div id="map"></div>
+    <div id="typhoon-info">台風情報取得中…</div>
+    <div id="no-typhoon-box">現在、発表中の台風情報はありません</div>
+    <div id="mapCredit">NAFY 台風マップ vA1.4.1<br>--日--:--　気象庁発表</div>
+    <div id="minimap"></div>
+  </div>
+</div>
+<div id="status-box" class="hidden">読み込み中…</div>
+<button id="screenshot-btn">📷 スクショをコピー</button>
+
+<style>
+  :root { --capture-w: 1920px; --capture-h: 1080px; --map-brightness: 1.3; }
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #000; -webkit-text-size-adjust: 100%; overscroll-behavior: none; }
+  #capture-outer { position: fixed; inset: 0; overflow: hidden; background: #000; }
+  #capture-area { position: absolute; top: 50%; left: 50%; width: var(--capture-w); height: var(--capture-h); overflow: hidden; transform: translate(-50%, -50%) scale(1); transform-origin: center center; background: #000; will-change: transform; }
+  #map { width: var(--capture-w); height: var(--capture-h); }
+  .leaflet-tile-pane { filter: brightness(var(--map-brightness)); }
+  .leaflet-control-attribution { display: none; }
+  #status-box { position: fixed; top: 20px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,0.7); color: #fff; padding: 8px 16px; border-radius: 8px; font-family: sans-serif; font-size: 14px; z-index: 10000; pointer-events: none; transition: opacity 0.5s; }
+  #status-box.hidden { opacity: 0; }
+  .cross-marker { color: black; font-size: 30px; font-weight: bold; line-height: 20px; text-align: center; }
+  .forecast-date-label { display: inline-block; font-size: 16px; font-weight: bold; font-family: "Yu Gothic","YuGothic","メイリオ",sans-serif; color: #0050cc; background: rgba(255,255,255,0.75); white-space: nowrap; line-height: 1; padding: 1px 2px; border-radius: 2px; pointer-events: auto; cursor: move; }
+  #typhoon-info { position: absolute; top: 10px; left: 10px; background: rgba(255,255,255,0.9); padding: 6px 10px; border: 1px solid #000; font-family: "Yu Gothic","YuGothic","メイリオ",sans-serif; font-size: 18px; line-height: 1.2; z-index: 100000; cursor: move; white-space: pre-line; }
+  #mapCredit { position: absolute; top: 5px; right: 5px; font-family: "Yu Gothic", "YuGothic", "Meiryo", sans-serif; font-size: 14px; font-weight: bold; line-height: 1.4; color: #fff; background: rgba(0, 0, 0, 0.65); padding: 6px 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.25); text-shadow: 0 1px 3px rgba(0,0,0,0.9); z-index: 10000; text-align: right; pointer-events: none; }
+  .typhoon-label { font-size: 30px; font-weight: bold; }
+  .typhoon-label2 { font-size: 24px; font-weight: bold; }
+  .system-type { color: #00a000; font-weight: bold; margin-right: 2px; }
+  #screenshot-btn { position: fixed; bottom: max(20px, env(safe-area-inset-bottom)); right: max(20px, env(safe-area-inset-right)); z-index: 100000; padding: 10px 18px; border: none; border-radius: 8px; background: #0050cc; color: #fff; font-family: "Yu Gothic","YuGothic","メイリオ",sans-serif; font-size: 14px; font-weight: bold; cursor: pointer; box-shadow: 0 2px 6px rgba(0,0,0,0.35); transition: background 0.15s, transform 0.1s; }
+  #screenshot-btn:hover { background: #003d99; } #screenshot-btn:active { transform: scale(0.96); } #screenshot-btn:disabled { background: #999; cursor: default; }
+  #no-typhoon-box { position: absolute; top: 10px; left: 10px; background: rgba(255,255,255,0.9); padding: 10px 14px; border: 1px solid #000; font-family: "Yu Gothic","YuGothic","メイリオ",sans-serif; font-size: 18px; font-weight: bold; z-index: 100000; display: none; }
+  #minimap { width: 360px; height: 300px; position: absolute; top: 290px; left: 10px; z-index: 99999; border: 3px solid black; background: white; display: none; }
+</style>
+<script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+<script>
+  const CAPTURE_W = 1920;
+  const CAPTURE_H = 1080;
+  const MAP_BRIGHTNESS = 1.3; // 地図の明るさ倍率。ここを変更すると大小両方の地図へ反映。
+  const NO_LABEL_TILE_URL = 'https://{s}.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}{r}.png';
+  document.documentElement.style.setProperty('--map-brightness', MAP_BRIGHTNESS);
+
+  function fitCaptureArea() {
+    const outer = document.getElementById('capture-outer');
+    const area = document.getElementById('capture-area');
+    if (!outer || !area) return;
+    const scale = Math.min(outer.clientWidth / CAPTURE_W, outer.clientHeight / CAPTURE_H);
+    area.style.transform = `translate(-50%, -50%) scale(${scale})`;
+  }
+  window.addEventListener('resize', fitCaptureArea);
+  window.addEventListener('orientationchange', () => setTimeout(fitCaptureArea, 200));
+  document.addEventListener('DOMContentLoaded', fitCaptureArea);
+  fitCaptureArea();
+
+  const statusBox = document.getElementById('status-box');
+  function updateStatus(msg, show=true) { statusBox.textContent = msg; statusBox.classList.toggle('hidden', !show); }
+
+  const map = L.map('map', { zoomControl: false, zoomSnap: 0, zoomDelta: 0.25, wheelPxPerZoomLevel: 120, preferCanvas: true }).setView([25, 135], 4);
+  L.tileLayer(NO_LABEL_TILE_URL, { attribution: '&copy; OSM &copy; CARTO', subdomains: 'abcd', maxZoom: 19 }).addTo(map);
+
+  const autoZoomTargets = [];
+  function addAutoZoomPoint(lat, lon) { if (Number.isFinite(lat) && Number.isFinite(lon)) autoZoomTargets.push([lat, lon]); }
+  function addAutoZoomCircle(lat, lon, radiusKm) {
+    addAutoZoomPoint(lat, lon);
+    if (!Number.isFinite(radiusKm) || radiusKm <= 0) return;
+    const dLat = radiusKm / 111;
+    const dLon = radiusKm / (111 * Math.max(Math.cos(lat * Math.PI / 180), 0.1));
+    addAutoZoomPoint(lat + dLat, lon + dLon);
+    addAutoZoomPoint(lat - dLat, lon - dLon);
+  }
+  function applyAutoZoom() {
+    if (autoZoomTargets.length === 0) return;
+    const bounds = L.latLngBounds(autoZoomTargets);
+    map.fitBounds(bounds.pad(0.18), { paddingTopLeft: [360, 40], paddingBottomRight: [60, 60], maxZoom: 6, animate: false });
+    if (map._miniMap) updateMiniMapFromMain();
+  }
+
+  updateStatus('XML取得中');
+  fetchTyphoonXml().then(xmlText => {
+    if (!xmlText) {
+      updateStatus('現在、発表中の台風情報はありません');
+      document.getElementById('typhoon-info').style.display = 'none';
+      document.getElementById('mapCredit').innerText = 'NAFY 台風マップ vA1.4.1\n現在、台風の発表はありません';
+      document.getElementById('no-typhoon-box').style.display = 'block';
+      setTimeout(() => statusBox.classList.add('hidden'), 1500);
+      return;
+    }
+
+    updateStatus('XML解析中…');
+    const xml = new DOMParser().parseFromString(xmlText, 'text/xml');
+    const EB = 'http://xml.kishou.go.jp/jmaxml1/elementBasis1/';
+    const BODY = 'http://xml.kishou.go.jp/jmaxml1/body/meteorology1/';
+    const infos = xml.getElementsByTagNameNS(BODY, 'MeteorologicalInfo');
+    let lastCenter = null;
+    const boufuCircles = [];
+    let currentCenter = null;
+    let bofuiki = null;
+
+    for (const info of infos) {
+      const dt = info.getElementsByTagNameNS(BODY, 'DateTime')[0];
+      if (!dt) continue;
+      if (dt.getAttribute('type') === '実況') {
+        const node = Array.from(info.getElementsByTagNameNS(EB, 'Coordinate')).find(c => c.getAttribute('type') === '中心位置（度）');
+        if (!node) continue;
+        const [lat, lon] = parseCoordinate(node.textContent);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+        addAutoZoomPoint(lat, lon);
+        L.marker([lat, lon], { icon: L.divIcon({ className: 'cross-marker', html: '×', iconSize: [20, 20], iconAnchor: [10, 10] }) }).addTo(map);
+        lastCenter = [lat, lon];
+        currentCenter = [lat, lon];
+
+        Array.from(info.getElementsByTagNameNS(BODY, 'Item')).forEach(item => {
+          Array.from(item.getElementsByTagNameNS(BODY, 'Property')).forEach(prop => {
+            const typeNode = prop.getElementsByTagNameNS(BODY, 'Type')[0];
+            if (!typeNode || typeNode.textContent !== '風') return;
+            Array.from(prop.getElementsByTagNameNS('*', 'WarningAreaPart')).forEach(wp => drawWindArea(wp, lastCenter, typeNode.textContent));
+          });
+        });
+      } else {
+        const node = Array.from(info.getElementsByTagNameNS(EB, 'BasePoint')).find(b => b.getAttribute('type') === '中心位置（度）');
+        if (!node) continue;
+        const [latS, lonS] = parseCoordinate(node.textContent);
+        if (!Number.isFinite(latS) || !Number.isFinite(lonS)) continue;
+        addAutoZoomPoint(latS, lonS);
+        L.circleMarker([latS, lonS], { radius: 2, color: 'black', fillColor: 'black', fillOpacity: 1 }).addTo(map);
+
+        drawForecastLabel(info, latS, lonS, EB, BODY);
+        const radiusElem = Array.from(info.getElementsByTagNameNS(EB, 'Radius')).find(r => r.getAttribute('unit') === 'km');
+        const radiusKm = radiusElem ? Number(radiusElem.textContent) : NaN;
+        if (Number.isFinite(radiusKm)) {
+          addAutoZoomCircle(latS, lonS, radiusKm);
+          L.circle([latS, lonS], { radius: radiusKm * 1000, color: '#ffffff', fillColor: '#ffffff', fillOpacity: 0.08, weight: 2 }).addTo(map);
+        }
+        if (lastCenter) L.polyline([lastCenter, [latS, lonS]], { color: 'black', weight: 2, dashArray: '5,5' }).addTo(map);
+        lastCenter = [latS, lonS];
+        collectStormWarningAreas(info, latS, lonS, BODY, boufuCircles);
+      }
+      updateStatus('マップ生成完了');
+    }
+
+    drawStormWarningPolygon(boufuCircles, currentCenter, bofuiki);
+    buildTyphoonInfo(xml);
+    initMiniMap();
+    setTimeout(() => { map.invalidateSize(); applyAutoZoom(); statusBox.classList.add('hidden'); }, 1000);
+
+    function drawWindArea(wp, center) {
+      const type = wp.getAttribute('type');
+      const circleNode = wp.getElementsByTagNameNS('*', 'Circle')[0];
+      if (!circleNode) return;
+      const axisData = getAxisData(circleNode);
+      if (axisData.length === 0) return;
+      const area = approximateAxisArea(center[0], center[1], axisData);
+      const color = (type === '強風域') ? '#FFFF3F' : '#FF0000';
+      const opacity = (type === '強風域') ? 0.4 : 0.8;
+      addAutoZoomCircle(area.lat, area.lon, area.r);
+      L.circle([area.lat, area.lon], { radius: area.r * 1000, stroke: false, fillColor: color, fillOpacity: opacity }).addTo(map);
+      if (type === '暴風域') bofuiki = { center: [area.lat, area.lon], r: area.r };
+    }
+  }).catch(err => {
+    console.error(err);
+    updateStatus('エラー: ' + err);
+    document.getElementById('typhoon-info').innerText = '台風情報の取得に失敗しました';
+  });
+
+  async function fetchTyphoonXml() {
+    const feedUrl = 'https://www.data.jma.go.jp/developer/xml/feed/extra.xml';
+    const feedText = await fetchText(feedUrl);
+    const feedDoc = new DOMParser().parseFromString(feedText, 'application/xml');
+    const entries = Array.from(feedDoc.getElementsByTagNameNS('http://www.w3.org/2005/Atom', 'entry'));
+    const typhoonEntry = entries.find(entry => {
+      const href = entry.getElementsByTagNameNS('http://www.w3.org/2005/Atom', 'link')[0]?.getAttribute('href') || '';
+      return ['VPTW60', 'VPTW61', 'VPTW62', 'VPTW63', 'VPTW64', 'VPTW65'].some(code => href.includes(code));
+    });
+    const xmlUrl = typhoonEntry?.getElementsByTagNameNS('http://www.w3.org/2005/Atom', 'link')[0]?.getAttribute('href');
+    return xmlUrl ? fetchText(xmlUrl) : null;
+  }
+
+  async function fetchText(url) {
+    const response = await fetch(url, { cache: 'no-store' });
+    if (!response.ok) throw new Error(`${response.status} ${response.statusText}: ${url}`);
+    return response.text();
+  }
+
+  function parseCoordinate(text) {
+    const val = text.replace('/', '');
+    const plusIndex = val.indexOf('+', 1);
+    if (plusIndex === -1) return [NaN, NaN];
+    return [parseFloat(val.substring(0, plusIndex)), parseFloat(val.substring(plusIndex))];
+  }
+  function getAxisData(circleNode) {
+    return Array.from(circleNode.getElementsByTagNameNS('*', 'Axis')).map(axisNode => {
+      const rNode = Array.from(axisNode.getElementsByTagNameNS('*', 'Radius')).find(r => r.getAttribute('unit') === 'km');
+      const rText = rNode ? rNode.textContent.trim() : '';
+      const dirNode = axisNode.getElementsByTagNameNS('*', 'Direction')[0];
+      return { r: rText === '' ? NaN : Number(rText), dir: dirNode ? dirNode.textContent : null };
+    }).filter(a => Number.isFinite(a.r) && a.r > 0);
+  }
+  function approximateAxisArea(lat, lon, axisData) {
+    if (axisData.length === 1) return { lat, lon, r: axisData[0].r };
+    const sorted = [...axisData].sort((a, b) => b.r - a.r);
+    const biggest = sorted[0];
+    const smallest = sorted[sorted.length - 1];
+    const radiusKm = (biggest.r + smallest.r) / 2;
+    const offsetKm = (biggest.r - smallest.r) / 2;
+    const deg = dirToDeg(biggest.dir);
+    if (deg === undefined || offsetKm <= 0) return { lat, lon, r: radiusKm };
+    const [centerLat, centerLon] = offset(lat, lon, offsetKm, deg);
+    return { lat: centerLat, lon: centerLon, r: radiusKm };
+  }
+  function collectStormWarningAreas(info, latS, lonS, BODY, boufuCircles) {
+    Array.from(info.getElementsByTagNameNS(BODY, 'Item')).forEach(item => {
+      Array.from(item.getElementsByTagNameNS(BODY, 'Property')).forEach(prop => {
+        const typeNode = prop.getElementsByTagNameNS(BODY, 'Type')[0];
+        if (!typeNode || typeNode.textContent !== '風') return;
+        Array.from(prop.getElementsByTagNameNS('*', 'WarningAreaPart')).forEach(wp => {
+          if (wp.getAttribute('type') !== '暴風警戒域') return;
+          const circleNode = wp.getElementsByTagNameNS('*', 'Circle')[0];
+          if (!circleNode) return;
+          const axisData = getAxisData(circleNode);
+          if (axisData.length === 0) return;
+          const area = approximateAxisArea(latS, lonS, axisData);
+          addAutoZoomCircle(area.lat, area.lon, area.r);
+          boufuCircles.push(area);
+        });
+      });
+    });
+  }
+  function drawForecastLabel(info, lat, lon, EB, BODY) {
+    const kinds = info.getElementsByTagNameNS(BODY, 'Item')[0]?.getElementsByTagNameNS(BODY, 'Kind') || [];
+    let systemType = '';
+    for (const kind of kinds) {
+      const prop = kind.getElementsByTagNameNS(BODY, 'Property')[0];
+      const type = prop?.getElementsByTagNameNS(BODY, 'Type')[0]?.textContent;
+      if (type !== '階級') continue;
+      const tc = prop.getElementsByTagNameNS(EB, 'TyphoonClass')[0]?.textContent;
+      if (tc?.includes('熱帯低気圧')) systemType = '熱';
+      else if (tc?.includes('温帯低気圧')) systemType = '温';
+      break;
+    }
+    const dtNode = info.getElementsByTagNameNS(BODY, 'DateTime')[0];
+    if (!dtNode) return;
+    const dt = new Date(dtNode.textContent);
+    const weekdays = ['日','月','火','水','木','金','土'];
+    const dateIcon = L.divIcon({ className: 'forecast-date-label', html: `<span class="system-type">${systemType}</span>${dt.getDate()}日(${weekdays[dt.getDay()]})${dt.getHours()}時`, iconSize: null });
+    L.marker([lat, lon], { icon: dateIcon, draggable: true }).addTo(map);
+  }
+  function drawStormWarningPolygon(boufuCircles, currentCenter, bofuiki) {
+    if (boufuCircles.length < 2 || !currentCenter) return;
+    const leftPoints = [], rightPoints = [];
+    for (let i = 1; i < boufuCircles.length; i++) {
+      const prev = boufuCircles[i - 1], curr = boufuCircles[i];
+      const dx = (curr.lon - prev.lon) * Math.cos((prev.lat + curr.lat) / 2 * Math.PI / 180);
+      const dy = curr.lat - prev.lat;
+      const len = Math.sqrt(dx * dx + dy * dy);
+      if (len === 0) continue;
+      const nx = dy / len, ny = -dx / len, r = curr.r;
+      leftPoints.push([curr.lat + (ny * r) / 111, curr.lon + (nx * r) / (111 * Math.cos(curr.lat * Math.PI / 180))]);
+      rightPoints.push([curr.lat - (ny * r) / 111, curr.lon - (nx * r) / (111 * Math.cos(curr.lat * Math.PI / 180))]);
+    }
+    if (leftPoints.length === 0) return;
+    const prev = boufuCircles[boufuCircles.length - 2], curr = boufuCircles[boufuCircles.length - 1];
+    const arcPoints = createHalfArc(prev, curr);
+    if (dist(arcPoints[0], leftPoints[leftPoints.length - 1]) > dist(arcPoints[arcPoints.length - 1], leftPoints[leftPoints.length - 1])) arcPoints.reverse();
+    const startArc = bofuiki ? createStartArc(currentCenter, boufuCircles[0], bofuiki.r) : [currentCenter];
+    L.polygon([...leftPoints, ...arcPoints, ...rightPoints.reverse(), ...startArc], { color: '#FF0000', fillOpacity: 0.2, weight: 3 }).addTo(map);
+  }
+  function dist(a, b) { return Math.hypot(a[0] - b[0], a[1] - b[1]); }
+  function createHalfArc(prev, curr, stepDeg = 5) {
+    const points = [], base = Math.atan2(curr.lat - prev.lat, (curr.lon - prev.lon) * Math.cos(curr.lat * Math.PI / 180)), R = 6371;
+    for (let deg = -90; deg <= 90; deg += stepDeg) points.push([curr.lat + (Math.sin(base + deg * Math.PI / 180) * curr.r) / R * (180 / Math.PI), curr.lon + (Math.cos(base + deg * Math.PI / 180) * curr.r) / R * (180 / Math.PI) / Math.cos(curr.lat * Math.PI / 180)]);
+    return points;
+  }
+  function createStartArc(current, first, r, stepDeg = 5) {
+    const points = [], base = Math.atan2(first.lat - current[0], (first.lon - current[1]) * Math.cos(current[0] * Math.PI / 180)), R = 6371;
+    for (let deg = 90; deg <= 270; deg += stepDeg) points.push([current[0] + (Math.sin(base + deg * Math.PI / 180) * r) / R * (180 / Math.PI), current[1] + (Math.cos(base + deg * Math.PI / 180) * r) / R * (180 / Math.PI) / Math.cos(current[0] * Math.PI / 180)]);
+    return points;
+  }
+  function buildTyphoonInfo(xml) {
+    const nsRoot = 'http://xml.kishou.go.jp/jmaxml1/';
+    const nsBody = 'http://xml.kishou.go.jp/jmaxml1/body/meteorology1/';
+    const nsEb = 'http://xml.kishou.go.jp/jmaxml1/elementBasis1/';
+    const root = xml.documentElement;
+    const dt2 = new Date(root.getElementsByTagNameNS(nsRoot, 'Control')[0]?.getElementsByTagNameNS(nsRoot, 'DateTime')[0]?.textContent);
+    const dt2Formatted = `${dt2.getDate()}日${dt2.getHours().toString().padStart(2,'0')}:${dt2.getMinutes().toString().padStart(2,'0')}`;
+    const kinds = root.getElementsByTagNameNS(nsBody, 'Body')[0].getElementsByTagNameNS(nsBody, 'MeteorologicalInfo')[0].getElementsByTagNameNS(nsBody, 'Item')[0].getElementsByTagNameNS(nsBody, 'Kind');
+    let label='', areaClass='', intensityClass='', loc='', dir='', speed='', pressure='', windSpeed='', gustSpeed='';
+    Array.from(kinds).forEach(kind => {
+      const prop = kind.getElementsByTagNameNS(nsBody, 'Property')[0];
+      const type = prop?.getElementsByTagNameNS(nsBody, 'Type')[0]?.textContent;
+      if (type === '呼称') {
+        const namePart = prop.getElementsByTagNameNS(nsBody, 'TyphoonNamePart')[0];
+        const number = namePart?.getElementsByTagNameNS(nsBody, 'Number')[0]?.textContent;
+        if (number?.trim()) label = `台風${number.slice(2)}号`;
+      }
+      if (type === '階級') {
+        const classPart = prop.getElementsByTagNameNS(nsBody, 'ClassPart')[0];
+        const tyClass = classPart?.getElementsByTagNameNS(nsEb, 'TyphoonClass')[0]?.textContent;
+        if (tyClass && !label) label = tyClass;
+        areaClass = classPart?.getElementsByTagNameNS(nsEb, 'AreaClass')[0]?.textContent || '';
+        intensityClass = classPart?.getElementsByTagNameNS(nsEb, 'IntensityClass')[0]?.textContent || '';
+        if (intensityClass === '猛烈な') intensityClass = '猛烈';
+      }
+      if (type === '中心') {
+        const center = prop.getElementsByTagNameNS(nsBody, 'CenterPart')[0];
+        loc = center?.getElementsByTagNameNS(nsBody, 'Location')[0]?.textContent || '';
+        dir = center?.getElementsByTagNameNS(nsEb, 'Direction')[0]?.textContent || '';
+        const speeds = Array.from(center?.getElementsByTagNameNS(nsEb, 'Speed') || []);
+        speed = speeds.find(s => s.getAttribute('description') === 'ゆっくり') ? 'ゆっくり' : (speeds.find(s => s.getAttribute('unit') === 'km/h')?.textContent || '');
+        pressure = center?.getElementsByTagNameNS(nsEb, 'Pressure')[0]?.textContent || '';
+      }
+      if (type === '風') {
+        const speeds = Array.from(prop.getElementsByTagNameNS(nsBody, 'WindPart')[0]?.getElementsByTagNameNS(nsEb, 'WindSpeed') || []);
+        windSpeed = speeds.find(w => w.getAttribute('type') === '最大風速' && w.getAttribute('unit') === 'm/s')?.textContent || '不明';
+        gustSpeed = speeds.find(w => w.getAttribute('type') === '最大瞬間風速' && w.getAttribute('unit') === 'm/s')?.textContent || '不明';
+      }
+    });
+    let unit = 'km/h';
+    if (speed === 'ほとんど停滞で') { speed = 'ほとんど停滞'; unit = ''; }
+    else if (speed === 'ゆっくり' || speed === '') { unit = ''; if (speed === '') speed = '不明'; }
+    document.getElementById('typhoon-info').innerHTML = `<span class="typhoon-label">${label}</span>\n　　　大きさ <span class="typhoon-label2">${areaClass || '--'}</span>\n　　　　強さ <span class="typhoon-label2">${intensityClass || '--'}</span>\n　　　所在地 <span class="typhoon-label2">${loc || '不明'}</span>\n　　移動速度 <span class="typhoon-label2">${speed}</span>${unit}\n　　進行方向 <span class="typhoon-label2">${dir || '不明'}</span>\n　　中心気圧 <span class="typhoon-label2">${pressure || '不明'}</span>hPa\n　　最大風速 <span class="typhoon-label2">${windSpeed || '不明'}</span>m/s\n最大瞬間風速 <span class="typhoon-label2">${gustSpeed || '不明'}</span>m/s`;
+    document.getElementById('mapCredit').innerText = `NAFY・TEB 台風マップ vA1.4.1\n${dt2Formatted}　気象庁発表`;
+  }
+  function offset(lat, lon, km, deg) {
+    const R = 6371, rad = deg * Math.PI / 180;
+    return [lat + (km / R) * (180 / Math.PI) * Math.cos(rad), lon + (km / R) * (180 / Math.PI) / Math.cos(lat * Math.PI / 180) * Math.sin(rad)];
+  }
+  function dirToDeg(dir) {
+    return { '北':0, '北北東':22.5, '北東':45, '東北東':67.5, '東':90, '東南東':112.5, '南東':135, '南南東':157.5, '南':180, '南南西':202.5, '南西':225, '西南西':247.5, '西':270, '西北西':292.5, '北西':315, '北北西':337.5 }[dir];
+  }
+  function initMiniMap() {
+    if (map._miniMap) return;
+    const miniMapEl = document.getElementById('minimap');
+    const miniMap = L.map(miniMapEl, { attributionControl: false, zoomControl: false, dragging: true, scrollWheelZoom: true, doubleClickZoom: true, boxZoom: false, keyboard: false, touchZoom: true, tap: true, zoomSnap: 0, zoomDelta: 0.25, wheelPxPerZoomLevel: 120, preferCanvas: true }).setView(map.getCenter(), Math.max(map.getZoom() - 3, 0));
+    L.tileLayer(NO_LABEL_TILE_URL, { subdomains: 'abcd', maxZoom: 19 }).addTo(miniMap);
+    const rect = L.rectangle(map.getBounds(), { color: '#ff0000', weight: 3, fillOpacity: 0, interactive: false }).addTo(miniMap);
+    let syncing = false;
+    map.on('moveend zoomend', () => {
+      if (syncing) return;
+      syncing = true;
+      rect.setBounds(map.getBounds());
+      miniMap.setView(map.getCenter(), Math.max(map.getZoom() - 3, 0), { animate: false });
+      syncing = false;
+    });
+    miniMap.on('moveend', () => {
+      if (syncing) return;
+      syncing = true;
+      map.setView(miniMap.getCenter(), map.getZoom(), { animate: false });
+      rect.setBounds(map.getBounds());
+      syncing = false;
+    });
+    miniMapEl.style.display = 'block';
+    map._miniMap = miniMap;
+    map._miniMapRect = rect;
+    updateMiniMapFromMain();
+  }
+  function updateMiniMapFromMain() {
+    if (!map._miniMap || !map._miniMapRect) return;
+    map._miniMapRect.setBounds(map.getBounds());
+    map._miniMap.setView(map.getCenter(), Math.max(map.getZoom() - 3, 0), { animate: false });
+  }
+
+  const screenshotBtn = document.getElementById('screenshot-btn');
+  screenshotBtn.addEventListener('click', async () => {
+    screenshotBtn.disabled = true;
+    const originalLabel = screenshotBtn.textContent;
+    screenshotBtn.textContent = '作成中…';
+    try {
+      const canvas = await html2canvas(document.getElementById('capture-area'), { useCORS: true, allowTaint: false, backgroundColor: null, x: 0, y: 0, width: CAPTURE_W, height: CAPTURE_H, windowWidth: CAPTURE_W, windowHeight: CAPTURE_H, scrollX: 0, scrollY: 0, scale: 1, onclone: clonedDoc => { const clonedArea = clonedDoc.getElementById('capture-area'); if (clonedArea) { clonedArea.style.transform = 'none'; clonedArea.style.top = '0'; clonedArea.style.left = '0'; } const clonedOuter = clonedDoc.getElementById('capture-outer'); if (clonedOuter) { clonedOuter.style.width = CAPTURE_W + 'px'; clonedOuter.style.height = CAPTURE_H + 'px'; } }, ignoreElements: el => el.id === 'screenshot-btn' || el.id === 'status-box' });
+      canvas.toBlob(async blob => {
+        if (!blob) { screenshotBtn.textContent = '作成に失敗'; setTimeout(() => { screenshotBtn.textContent = originalLabel; screenshotBtn.disabled = false; }, 2000); return; }
+        try { await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]); screenshotBtn.textContent = 'コピーしました！'; }
+        catch (clipErr) { console.error(clipErr); const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = `typhoon_map_${Date.now()}.png`; link.click(); screenshotBtn.textContent = '画像を保存しました'; }
+        setTimeout(() => { screenshotBtn.textContent = originalLabel; screenshotBtn.disabled = false; }, 2000);
+      }, 'image/png');
+    } catch (e) { console.error(e); screenshotBtn.textContent = '作成に失敗'; setTimeout(() => { screenshotBtn.textContent = originalLabel; screenshotBtn.disabled = false; }, 2000); }
+  });
+</script>
+</body>
+</html>
